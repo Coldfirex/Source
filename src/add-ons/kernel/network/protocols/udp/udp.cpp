@@ -1093,12 +1093,22 @@ UdpEndpoint::SendRoutedData(net_buffer *buffer, net_route *route)
 
 	header.Sync();
 
-	uint16 calculatedChecksum = Checksum::PseudoHeader(AddressModule(),
-		gBufferModule, buffer, IPPROTO_UDP);
-	if (calculatedChecksum == 0)
-		calculatedChecksum = 0xffff;
+	// Packet never leaves the host on loopback. udp_checksum is already 0
+	// from the prepend; Deframe honors NET_BUFFER_L4_CHECKSUM_VALID on RX.
+	const bool loopback = route != NULL
+		&& route->interface_address != NULL
+		&& route->interface_address->interface != NULL
+		&& (route->interface_address->interface->flags & IFF_LOOPBACK) != 0;
 
-	*UDPChecksumField(buffer) = calculatedChecksum;
+	if (!loopback) {
+		uint16 calculatedChecksum = Checksum::PseudoHeader(AddressModule(),
+			gBufferModule, buffer, IPPROTO_UDP);
+		if (calculatedChecksum == 0)
+			calculatedChecksum = 0xffff;
+
+		*UDPChecksumField(buffer) = calculatedChecksum;
+	}
+
 	buffer->buffer_flags |= NET_BUFFER_L4_CHECKSUM_VALID;
 
 	return next->module->send_routed_data(next, route, buffer);
