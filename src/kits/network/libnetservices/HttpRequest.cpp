@@ -1150,7 +1150,8 @@ BHttpRequest::_SendPostData()
 								B_READ_ONLY);
 							char readBuffer[kHttpBufferSize];
 							ssize_t readSize;
-							off_t totalSize;
+							off_t totalSize = 0;
+							off_t sent = 0;
 
 							if (upFile.GetSize(&totalSize) != B_OK)
 								ASSERT(0);
@@ -1159,10 +1160,12 @@ BHttpRequest::_SendPostData()
 								sizeof(readBuffer));
 							while (readSize > 0) {
 								fSocket->Write(readBuffer, readSize);
+								sent += readSize;
+								if (fListener != NULL)
+									fListener->UploadProgress(this, sent,
+										std::max((off_t)0, totalSize));
 								readSize = upFile.Read(readBuffer,
 									sizeof(readBuffer));
-								fListener->UploadProgress(this, readSize,
-									std::max((off_t)0, totalSize));
 							}
 
 							break;
