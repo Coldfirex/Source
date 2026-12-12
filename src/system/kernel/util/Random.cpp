@@ -11,10 +11,103 @@
 
 #include <OS.h>
 
+#if defined(_KERNEL_MODE) && (defined(__i386__) || defined(__x86_64__))
+#	include <KernelExport.h>
+#	include <arch_cpu.h>
+#	define HARDWARE_RANDOM_X86
+#endif
+
 
 static uint32	sFastLast	= 0;
 static uint32	sLast		= 0;
 static uint32	sSecureLast	= 0;
+
+
+#ifdef HARDWARE_RANDOM_X86
+
+
+// The instructions are written as bytes: the gcc2 assembler doesn't know them.
+// They set the carry flag when the value is valid.
+
+static inline bool
+rdrand32(uint32& value)
+{
+	uint8 ok;
+	asm volatile(".byte 0x0f, 0xc7, 0xf0; setc %1"	// rdrand %eax
+		: "=a" (value), "=q" (ok) : : "cc");
+	return ok != 0;
+}
+
+
+static inline bool
+rdseed32(uint32& value)
+{
+	uint8 ok;
+	asm volatile(".byte 0x0f, 0xc7, 0xf8; setc %1"	// rdseed %eax
+		: "=a" (value), "=q" (ok) : : "cc");
+	return ok != 0;
+}
+
+
+static bool
+hardware_random32(uint32& value, bool seed)
+{
+	// RDSEED returns values straight from the entropy source, which suits
+	// seeding, but fails while that is drained. RDRAND comes from a generator
+	// the source reseeds, and is faster; Intel recommends 10 tries.
+	if (seed && x86_check_feature(IA32_FEATURE_RDSEED, FEATURE_7_EBX)) {
+		for (int i = 0; i < 4; i++) {
+			if (rdseed32(value))
+				return true;
+		}
+	}
+
+	if (x86_check_feature(IA32_FEATURE_EXT_RDRND, FEATURE_EXT)) {
+		for (int i = 0; i < 10; i++) {
+			if (rdrand32(value))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+
+static int32 sHardwareRandomState = 0;
+	// 0: not checked yet, 1: works, -1: returns the same value every time
+
+
+static bool
+hardware_random_works()
+{
+	int32 state = atomic_get(&sHardwareRandomState);
+	if (state != 0)
+		return state > 0;
+
+	// Some AMD CPUs return all ones and report success, for example after a
+	// resume with old firmware. Don't use values that never change.
+	uint32 first;
+	if (!hardware_random32(first, false))
+		return false;
+
+	bool same = true;
+	for (int i = 0; i < 8; i++) {
+		uint32 value;
+		if (hardware_random32(value, false) && value != first)
+			same = false;
+	}
+	if (same) {
+		dprintf("random: the CPU's random number instructions always return "
+			"%#" B_PRIx32 ", not using them\n", first);
+	}
+
+	atomic_set(&sHardwareRandomState, same ? -1 : 1);
+	return !same;
+}
+
+
+#endif	// HARDWARE_RANDOM_X86
+
 
 // MD4 helper definitions, based on RFC 1320
 #define F(x, y, z)	(((x) & (y)) | (~(x) & (z)))
@@ -126,3 +219,27 @@ secure_random_value()
 	return random;
 }
 
+
+/*!	Gets 64 bits from the CPU's random number instructions, if it has working
+	ones. Never blocks. Meant to be mixed with other sources, not used alone.
+*/
+bool
+hardware_random_value(uint64* _value)
+{
+#ifdef HARDWARE_RANDOM_X86
+	if (!hardware_random_works())
+		return false;
+
+	uint32 low, high;
+	if (!hardware_random32(low, true) || !hardware_random32(high, true))
+		return false;
+	if (low == 0xffffffff && high == 0xffffffff)
+		return false;
+
+	*_value = (uint64)high << 32 | low;
+	return true;
+#else
+	(void)_value;
+	return false;
+#endif
+}
