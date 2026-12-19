@@ -35,7 +35,7 @@ public:
 			size_t			CurrentTransactionSize() const;
 			bool			CurrentTransactionTooLarge() const;
 
-			status_t		FlushLog();
+			status_t		FlushLog(bool* _written = NULL);
 			status_t		FlushLogAndBlocks();
 			status_t		FlushLogAndLockJournal();
 
@@ -57,7 +57,8 @@ private:
 								{ return fHasSubtransaction; }
 
 			status_t		_FlushLog(bool canWait, bool flushBlocks,
-								bool alreadyLocked = false);
+								bool alreadyLocked = false,
+								bool* _written = NULL);
 			uint32			_TransactionSize() const;
 			status_t		_WriteTransactionToLog();
 			status_t		_CheckRunArray(const run_array* array);
