@@ -572,6 +572,17 @@ init_interrupt_handler(intel_info &info)
 	}
 
 	if (status < B_OK) {
+		// No handler is installed, and intel_extreme_uninit() skips the
+		// interrupt teardown without a vblank semaphore: turn MSI off here,
+		// or the next open cannot configure it and gets no interrupts.
+		if (info.use_msi) {
+			gPCI->disable_msi(info.pci->bus, info.pci->device,
+				info.pci->function);
+			gPCI->unconfigure_msi(info.pci->bus, info.pci->device,
+				info.pci->function);
+			info.use_msi = false;
+		}
+
 		delete_sem(info.vblank_sem);
 		info.vblank_sem = B_ERROR;
 		info.shared_info->vblank_sem = B_ERROR;
