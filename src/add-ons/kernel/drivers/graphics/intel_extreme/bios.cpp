@@ -4,6 +4,7 @@
  */
 
 
+#include <stddef.h>
 #include <string.h>
 
 #include <KernelExport.h>
@@ -239,9 +240,15 @@ struct bdb_lfp_backlight_data {
 static struct vbios {
 	area_id			area;
 	uint8*			memory;
+	size_t			size;
+		// bytes mapped at memory
 	uint16_t ReadWord(off_t address)
 	{
 		return memory[address] | memory[address + 1] << 8;
+	}
+	bool Contains(size_t offset, size_t length) const
+	{
+		return offset <= size && length <= size - offset;
 	}
 } vbios;
 
@@ -446,6 +453,7 @@ get_bios(int* vbtOffset)
 			delete_area(vbios.area);
 			continue;
 		}
+		vbios.size = kVBIOSSize;
 		return true;
 	}
 
@@ -492,30 +500,56 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 	if (!get_bios(&vbtOffset))
 		return false;
 
+	// The firmware gives every offset and size below. Check each against
+	// what is mapped before reading through it, as Linux i915 does
+	// (intel_bios_is_valid_vbt(), find_raw_section()): the OpRegion copy is
+	// only a few KiB.
 	struct vbt_header* vbt = (struct vbt_header*)(vbios.memory + vbtOffset);
-	int bdbOffset = vbtOffset + vbt->bdb_offset;
+	if (vbt->bdb_offset > vbios.size
+		|| !vbios.Contains((size_t)vbtOffset + vbt->bdb_offset,
+			sizeof(struct bdb_header))) {
+		TRACE((DEVICE_NAME": BDB offset 0x%" B_PRIx32 " outside the VBT\n",
+			vbt->bdb_offset));
+		delete_area(vbios.area);
+		return false;
+	}
+	size_t bdbOffset = vbtOffset + vbt->bdb_offset;
 
 	struct bdb_header* bdb = (struct bdb_header*)(vbios.memory + bdbOffset);
 	if (memcmp(bdb->signature, "BIOS_DATA_BLOCK ", 16) != 0) {
 		TRACE((DEVICE_NAME": bad BDB signature\n"));
 		delete_area(vbios.area);
+		return false;
 	}
 	TRACE((DEVICE_NAME ": VBT signature \"%.*s\", BDB version %d\n",
 			(int)sizeof(vbt->signature), vbt->signature, bdb->version));
 
-	int blockSize;
+	// Blocks must lie within the BDB, and the BDB within the mapping.
+	size_t bdbEnd = bdbOffset + bdb->bdb_size;
+	if (bdbEnd > vbios.size) {
+		TRACE((DEVICE_NAME": BDB size %u runs past the mapped VBT\n",
+			bdb->bdb_size));
+		bdbEnd = vbios.size;
+	}
+
+	size_t blockSize;
 	int panelType = -1;
 	bool panelTimingFound = false;
 
-	for (int bdbBlockOffset = bdb->header_size; bdbBlockOffset < bdb->bdb_size;
-			bdbBlockOffset += blockSize) {
-		int start = bdbOffset + bdbBlockOffset;
-
+	for (size_t start = bdbOffset + bdb->header_size; start + 3 <= bdbEnd;
+			start += blockSize) {
 		int id = vbios.memory[start];
 		blockSize = vbios.ReadWord(start + 1) + 3;
+		if (blockSize > bdbEnd - start) {
+			TRACE((DEVICE_NAME": VBT block %d runs past the BDB\n", id));
+			break;
+		}
+
 		switch (id) {
 			case BDB_GENERAL_FEATURES:
 			{
+				if (blockSize < sizeof(struct bdb_general_features))
+					break;
 				struct bdb_general_features* features;
 				features = (struct bdb_general_features*)(vbios.memory + start);
 				if (bdb->version >= 155
@@ -531,10 +565,15 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 			{
 				info->device_config_count = 0;
 				struct bdb_general_definitions* defs;
-				if (bdb->version < 111)
+				if (bdb->version < 111 || blockSize < sizeof(*defs))
 					break;
 				defs = (struct bdb_general_definitions*)(vbios.memory + start);
 				uint8 childDeviceSize = defs->child_device_size;
+				// Each entry must at least hold the device_type read below.
+				if (childDeviceSize < offsetof(child_device_config, device_type)
+						+ sizeof(uint16)) {
+					break;
+				}
 				uint32 device_config_count = (blockSize - sizeof(*defs)) / childDeviceSize;
 				for (uint32 i = 0; i < device_config_count; i++) {
 					child_device_config* config =
@@ -553,6 +592,8 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 			case BDB_LVDS_OPTIONS:
 			{
 				struct lvds_bdb1 *lvds1;
+				if (blockSize < sizeof(*lvds1))
+					break;
 				lvds1 = (struct lvds_bdb1 *)(vbios.memory + start);
 				panelType = lvds1->panel_type;
 				if (panelType > 0xf) {
@@ -576,15 +617,29 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 				struct lvds_bdb2 *lvds2;
 				struct lvds_bdb2_lfp_info *lvds2_lfp_info;
 
+				// The block must hold this panel's pointers, and they must
+				// point inside the BDB (validate_lfp_data_ptrs() in Linux).
+				// The detailed timing descriptor is 18 bytes.
+				if (blockSize < offsetof(struct lvds_bdb2, panels)
+						+ (panelType + 1) * sizeof(struct lvds_bdb2_entry))
+					break;
 				lvds2 = (struct lvds_bdb2 *)(vbios.memory + start);
+				size_t lfpInfoStart = bdbOffset
+					+ lvds2->panels[panelType].lfp_info_offset;
+				size_t timingStart = bdbOffset
+					+ lvds2->panels[panelType].lfp_edid_dtd_offset;
+				if (lfpInfoStart > bdbEnd
+					|| sizeof(struct lvds_bdb2_lfp_info) > bdbEnd - lfpInfoStart
+					|| timingStart > bdbEnd || 18 > bdbEnd - timingStart) {
+					TRACE((DEVICE_NAME ": LFP data pointers outside the BDB\n"));
+					break;
+				}
 				lvds2_lfp_info = (struct lvds_bdb2_lfp_info *)
-					(vbios.memory + bdbOffset
-					+ lvds2->panels[panelType].lfp_info_offset);
+					(vbios.memory + lfpInfoStart);
 				/* Show terminator: Check not done in drm i915 driver: Assuming chk not valid. */
 				TRACE((DEVICE_NAME ": LFP info terminator %x\n", lvds2_lfp_info->terminator));
 
-				uint8_t* timing_data = vbios.memory + bdbOffset
-					+ lvds2->panels[panelType].lfp_edid_dtd_offset;
+				uint8_t* timing_data = vbios.memory + timingStart;
 				TRACE((DEVICE_NAME ": found LFP of size %d x %d "
 					"in BIOS VBT tables\n",
 					lvds2_lfp_info->x_res, lvds2_lfp_info->y_res));
@@ -612,8 +667,12 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 				if (panelType == -1)
 					break;
 
+				if (blockSize < sizeof(bdb_generic_dtd))
+					break;
 				bdb_generic_dtd* generic_dtd = (bdb_generic_dtd*)(vbios.memory + start);
-				if (generic_dtd->gdtd_size < sizeof(bdb_generic_dtd)) {
+				// Each entry is read as a generic_dtd_entry, so it must be
+				// at least that big (Linux checks the same).
+				if (generic_dtd->gdtd_size < sizeof(generic_dtd_entry)) {
 					TRACE((DEVICE_NAME ": invalid gdtd_size %d\n", generic_dtd->gdtd_size));
 					break;
 				}
@@ -658,6 +717,25 @@ parse_vbt_from_bios(struct intel_shared_info* info)
 				// First make sure we found block BDB_LVDS_OPTIONS and the panel type
 				if (panelType == -1)
 					break;
+
+				// Older VBTs have a shorter block: it must at least hold the
+				// fields read below for this panel.
+				size_t needed = offsetof(bdb_lfp_backlight_data, data)
+					+ (panelType + 1)
+						* sizeof(bdb_lfp_backlight_data_entry);
+				if (bdb->version >= 234) {
+					needed = offsetof(bdb_lfp_backlight_data,
+							brightness_min_level)
+						+ (panelType + 1) * sizeof(lfp_brightness_level);
+				}
+				if (bdb->version >= 236) {
+					needed = offsetof(bdb_lfp_backlight_data,
+						brightness_precision_bits) + panelType + 1;
+				}
+				if (blockSize < needed) {
+					TRACE((DEVICE_NAME ": backlight block too short\n"));
+					break;
+				}
 
 				bdb_lfp_backlight_data* backlightData
 					= (bdb_lfp_backlight_data*)(vbios.memory + start);
