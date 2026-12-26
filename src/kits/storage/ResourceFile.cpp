@@ -24,7 +24,6 @@
 #include <ResourceItem.h>
 #include <ResourcesContainer.h>
 #include <ResourcesDefs.h>
-//#include <Warnings.h>
 
 
 namespace BPrivate {
@@ -41,7 +40,7 @@ static const uint32	kMaxResourceCount			= 10000;
 static const uint32	kELFMaxResourceAlignment	= 1024 * 1024 * 10;	// 10 MB
 
 
-// recognized file types (indices into kFileTypeNames)
+// recognized file types
 enum {
 	FILE_TYPE_UNKNOWN		= 0,
 	FILE_TYPE_X86_RESOURCE	= 1,
@@ -51,21 +50,6 @@ enum {
 	FILE_TYPE_EMPTY			= 5,
 };
 
-
-const char* kFileTypeNames[] = {
-	"unknown",
-	"x86 resource file",
-	"PPC resource file",
-	"ELF object file",
-	"PEF object file",
-	"empty file",
-};
-
-
-// debugging
-//#define DBG(x) x
-#define DBG(x)
-#define OUT	printf
 
 #define B_VERSION_INFO_TYPE 'APPV'
 
@@ -674,11 +658,7 @@ ResourceFile::_InitELFXFile(BFile& file, uint64 fileSize)
 	}
 
 	resourceOffset = align_value(resourceOffset, resourceAlignment);
-	if (resourceOffset >= fileSize) {
-//		throw Exception("The ELF object file does not contain resources.");
-		fEmptyResources = true;
-	} else
-		fEmptyResources = false;
+	fEmptyResources = resourceOffset >= fileSize;
 
 	// fine, init the offset file
 	fFile.SetTo(&file, resourceOffset);
@@ -725,11 +705,7 @@ ResourceFile::_InitPEFFile(BFile& file, const PEFContainerHeader& pefHeader)
 		uint32 sectionEnd = offset + size;
 		resourceOffset = std::max(resourceOffset, sectionEnd);
 	}
-	if (resourceOffset >= fileSize) {
-//		throw Exception("The PEF object file does not contain resources.");
-		fEmptyResources = true;
-	} else
-		fEmptyResources = false;
+	fEmptyResources = resourceOffset >= fileSize;
 	// init the offset file
 	fFile.SetTo(&file, resourceOffset);
 }
@@ -748,13 +724,6 @@ ResourceFile::_ReadHeader(resource_parse_info& parseInfo)
 	if (magic == kResourcesHeaderMagic) {
 		// everything is fine
 	} else if (B_SWAP_INT32(magic) == kResourcesHeaderMagic) {
-//		const char* endianessStr[2] = { "little", "big" };
-//		int32 endianess
-//			= (fHostEndianess == ((bool)B_HOST_IS_LENDIAN ? 0 : 1));
-//		Warnings::AddCurrentWarning("Endianess seems to be %s, although %s "
-//									"was expected.",
-//									endianessStr[1 - endianess],
-//									endianessStr[endianess]);
 		fHostEndianess = !fHostEndianess;
 	} else
 		throw Exception(B_IO_ERROR, "Invalid resources header magic.");
@@ -856,16 +825,7 @@ ResourceFile::_ReadIndex(resource_parse_info& parseInfo)
 		if (!tableEndReached)
 			actualResourceCount++;
 	}
-	// check resource count
-	if (actualResourceCount != resourceCount) {
-		if (actualResourceCount > resourceCount) {
-//			Warnings::AddCurrentWarning("Resource index table contains "
-//										"%ld entries, although it should be "
-//										"%ld only.", actualResourceCount,
-//										resourceCount);
-		}
-		resourceCount = actualResourceCount;
-	}
+	resourceCount = actualResourceCount;
 }
 
 
@@ -884,7 +844,7 @@ ResourceFile::_ReadIndexEntry(BPositionIO& buffer,
 		"Failed to read a resource index entry.");
 
 	// check, if the end is reached early
-	if (result && check_pattern(entryOffset, &entry,
+	if (check_pattern(entryOffset, &entry,
 			kResourceIndexEntrySize / 4, fHostEndianess)) {
 		result = false;
 	}
@@ -1009,8 +969,6 @@ ResourceFile::_ReadInfoTable(resource_parse_info& parseInfo)
 	// check, if all items have been initialized
 	for (int32 i = resourceCount - 1; i >= 0; i--) {
 		if (!readIndices[i]) {
-//			Warnings::AddCurrentWarning("Resource item at index %ld "
-//										"has no info. Item removed.", i + 1);
 			if (ResourceItem* item = parseInfo.container->RemoveResource(i))
 				delete item;
 			resourceCount--;
@@ -1045,8 +1003,6 @@ ResourceFile::_ReadInfoTableEnd(const void* data, int32 dataSize)
 			}
 		}
 	}
-//	if (!hasTableEnd)
-//		Warnings::AddCurrentWarning("resource info table has no check sum.");
 	return hasTableEnd;
 }
 
@@ -1064,11 +1020,8 @@ ResourceFile::_ReadResourceInfo(resource_parse_info& parseInfo,
 	// check the values
 	bool ignore = false;
 	// index
-	if (index < 1 || index > resourceCount) {
-//		Warnings::AddCurrentWarning("Invalid index field in resource "
-//									"info table: %lu.", index);
+	if (index < 1 || index > resourceCount)
 		ignore = true;
-	}
 	if (!ignore) {
 		if (readIndices[index - 1]) {
 			throw Exception(B_IO_ERROR, "Multiple resource infos with the "
@@ -1081,12 +1034,6 @@ ResourceFile::_ReadResourceInfo(resource_parse_info& parseInfo,
 		throw Exception(B_IO_ERROR, "Invalid name size (%" B_PRIu16 ") "
 			"for index %" B_PRId32 " in resource info table.",
 			nameSize, index);
-	}
-	// check, if name is null terminated
-	if (name[nameSize - 1] != 0) {
-//		Warnings::AddCurrentWarning("Name for index %ld in "
-//									"resource info table is not null "
-//									"terminated.", index);
 	}
 	// set the values
 	if (!ignore) {
