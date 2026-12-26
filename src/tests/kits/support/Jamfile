@@ -13,6 +13,7 @@ UnitTestLib libsupporttest.so
 		BlockCacheConcurrencyTest.cpp
 		BufferIOTest.cpp
 		ByteOrderTest.cpp
+		BufferedDataIOTest.cpp
 
 		DateTimeTest.cpp
 
