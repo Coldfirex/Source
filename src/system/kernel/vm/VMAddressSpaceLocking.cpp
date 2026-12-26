@@ -9,10 +9,19 @@
 
 #include <AutoDeleter.h>
 
+#include <heap.h>
 #include <vm/vm.h>
 #include <vm/VMAddressSpace.h>
 #include <vm/VMArea.h>
 #include <vm/VMCache.h>
+
+
+/*!	The kernel address space may be locked. */
+static void
+free_with_address_spaces_locked(void* address)
+{
+	free_etc(address, HEAP_DONT_LOCK_KERNEL_SPACE);
+}
 
 
 //	#pragma mark - AddressSpaceLockerBase
@@ -502,12 +511,13 @@ MultiAddressSpaceLocker::AddAreaCacheAndLock(area_id areaID,
 	int originalCount = fCount;
 	lock_item* originalItems = NULL;
 	if (fCount > 0) {
-		originalItems = new(nothrow) lock_item[fCount];
+		originalItems = (lock_item*)malloc(fCount * sizeof(lock_item));
 		if (originalItems == NULL)
 			return B_NO_MEMORY;
 		memcpy(originalItems, fItems, fCount * sizeof(lock_item));
 	}
-	ArrayDeleter<lock_item> _(originalItems);
+	CObjectDeleter<void, void, free_with_address_spaces_locked> _(
+		originalItems);
 
 	// get the cache
 	VMCache* cache;
