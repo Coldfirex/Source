@@ -54,6 +54,8 @@ UnitTestLib libsupporttest.so
 		UrlConcurrencyTest.cpp
 		UrlTest.cpp
 
+		ZstdCompressionTest.cpp
+
 	: be [ TargetLibstdc++ ] libsupporttest_RemoteTestObject.so
 ;
 
