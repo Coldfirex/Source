@@ -59,6 +59,7 @@ UnitTestLib liblocaletest.so :
 	RelativeDateTimeFormatTest.cpp
 	StringFormatTest.cpp
 	TimeFormatTest.cpp
+	TimeZoneTest.cpp
 	UnicodeCharTest.cpp
 
 	: be [ TargetLibstdc++ ]
