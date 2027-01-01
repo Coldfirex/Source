@@ -58,6 +58,7 @@
 #define SEL_RING0	0
 
 #define SDT_SYSLDT	2		/* System LDT */
+#define SDT_SYS286BSY	3		/* System 286 TSS busy */
 #define SDT_SYS386BSY	11		/* System 386 TSS busy */
 
 #define SDT_MEMRWA	19		/* Memory read write accessed */

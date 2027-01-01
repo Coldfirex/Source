@@ -26,6 +26,12 @@ SimpleTest libnvmm_preempt_race :
 	: libnvmm.so libbsd.so
 ;
 
+SimpleTest libnvmm_task_switch :
+	h_task_switch.c
+	h_task_switch_asm.S
+	: libnvmm.so libbsd.so
+;
+
 SimpleTest libnvmm_irqchip_test :
 	h_irqchip_test.c
 ;
